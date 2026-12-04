@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KLE CET Bus Tracker</title>
+<link rel="stylesheet" href="style.css">
+<style>
+/* VOICE: friendly campus utility; IDEA: a bus-stop sign; PICTURE: yellow bus on a road; COLOUR: yellow, ink; LAYOUT: hero, three doors */
+.hero{background:var(--bus);color:var(--busink);padding:clamp(28px,6vw,64px) max(5vw,16px) 0;overflow:hidden}
+.hero h1{font-size:clamp(32px,7vw,52px);max-width:14ch}
+.hero p{max-width:46ch;margin:0 0 18px}
+.hero svg{display:block;width:min(100%,560px);height:auto;margin:10px auto 0}
+.doors{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:18px}
+.door{display:block;text-decoration:none;color:var(--ink)}
+.door h2{font-size:22px}
+.door .go{margin-top:10px;font-weight:600;color:var(--blue)}
+</style>
+</head>
+<body>
+<header class="hero">
+  <h1>KLE CET bus tracker</h1>
+  <p>See your college bus live on the map, with an estimate of when it reaches your stop.</p>
+  <svg viewBox="0 0 560 150" aria-hidden="true"><rect x="0" y="128" width="560" height="22" fill="#13242e"/><path d="M0 139h560" stroke="#f5b800" stroke-width="3" stroke-dasharray="22 16"/><rect x="150" y="30" width="250" height="88" rx="14" fill="#fff" opacity=".95"/><rect x="150" y="30" width="250" height="88" rx="14" fill="none" stroke="#3d2c00" stroke-width="4"/><g fill="#cfe9ff" stroke="#3d2c00" stroke-width="3"><rect x="170" y="44" width="44" height="32" rx="4"/><rect x="226" y="44" width="44" height="32" rx="4"/><rect x="282" y="44" width="44" height="32" rx="4"/><rect x="338" y="44" width="44" height="32" rx="4"/></g><rect x="150" y="86" width="250" height="10" fill="#3d2c00"/><g fill="#13242e"><circle cx="200" cy="122" r="17"/><circle cx="350" cy="122" r="17"/></g><g fill="#fbfbf2"><circle cx="200" cy="122" r="6"/><circle cx="350" cy="122" r="6"/></g><circle cx="460" cy="70" r="20" fill="none" stroke="#3d2c00" stroke-width="4"/><path d="M460 90v38" stroke="#3d2c00" stroke-width="4"/><text x="460" y="77" text-anchor="middle" font-size="20" font-weight="700" fill="#3d2c00" font-family="sans-serif">B</text></svg>
+</header>
+<main class="wrap">
+  <div class="doors">
+    <a class="door card" href="track.html"><h2>Track my bus</h2><p class="mut">For students and staff. Pick your bus and stop, get an alert when it's near.</p><div class="go">Open live map →</div></a>
+    <a class="door card" href="admin.html"><h2>Admin</h2><p class="mut">For the transport in-charge. Buses, stops, driver-phone QR codes, SOS number.</p><div class="go">Open admin →</div></a>
+    <div class="door card"><h2>Driver phone</h2><p class="mut">No login. Scan the bus's QR code from the admin page once on the phone kept in that bus. Tracking then starts by itself when the bus moves.</p></div>
+  </div>
+  <p class="note" style="margin-top:18px">Demo build · MCA Department, KLE College of Engineering and Technology, Chikodi</p>
+</main>
+</body>
+</html>

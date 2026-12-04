@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bus admin</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+<style>
+/* VOICE: practical office tool; IDEA: a transport register; PICTURE: route map to tap stops; COLOUR: yellow + ink; LAYOUT: buses, stops map, settings */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.qr{background:#fff;padding:10px;border-radius:10px;width:max-content;margin:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>input{flex:1 1 160px;width:auto}
+label{font-size:13px;color:var(--mut);display:block;margin-top:8px}
+code{font-size:12px;overflow-wrap:anywhere;display:block;background:var(--bg);padding:8px;border-radius:8px;margin-top:6px}
+#addBox{display:none;margin-top:10px}
+.stops{list-style:none;padding:0;margin:10px 0 0}.stops li{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}.stops li span{flex:1}
+section{margin:22px 0}
+#gate{max-width:360px;margin:12vh auto}
+</style>
+</head>
+<body>
+<div class="top"><b>Bus tracker admin</b><a href="index.html">Home</a></div>
+<div class="wrap">
+  <form id="gate" class="card"><h2>Admin PIN</h2><input id="pin" inputmode="numeric" autocomplete="off" placeholder="6-digit PIN"><p id="pinErr" class="mut" style="color:var(--stop)"></p><button class="btn pri" style="width:100%">Open</button></form>
+  <div id="app" style="display:none">
+    <section>
+      <div class="row"><h2 style="flex:1;margin:0">Buses and driver phones</h2><button class="btn pri" id="addBus">+ Add bus</button></div>
+      <p class="mut">On each bus phone: scan its QR once with the camera and open the link. The phone then remembers its bus – no login for the driver.</p>
+      <div class="grid" id="buses"></div>
+    </section>
+    <section class="card">
+      <h2>Stops</h2>
+      <div class="row"><select id="stopBus" style="max-width:260px"></select><span class="mut">Tap the map where the stop is.</span></div>
+      <div id="map" class="map" style="margin-top:10px;height:min(55vh,460px)"></div>
+      <p id="placing" style="display:none;margin:10px 0 0;padding:10px 12px;border-radius:10px;background:var(--bus);color:var(--busink);font-weight:600"></p>
+      <div id="addBox" class="row"><input id="stopName" placeholder="Stop name, e.g. Ankali cross"><button class="btn pri" id="saveStop">Add stop</button><button class="btn" id="cancelStop">Cancel</button></div>
+      <ul class="stops" id="stops"></ul>
+    </section>
+    <section class="card">
+      <h2>SOS phone number</h2>
+      <p class="mut">The driver's SOS button calls this number (transport in-charge).</p>
+      <div class="row"><input id="phone" inputmode="tel" placeholder="+91…"><button class="btn pri" id="savePhone">Save</button></div>
+    </section>
+  </div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="common.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  let pin = null, data = null, stops = [], map, layer, pending = null, pendMk = null, placing = null;
+  try { pin = sessionStorage.getItem('pin'); } catch (e) {}
+  async function call(fn, args, btn) {
+    const { data: ok, error } = await sb.rpc(fn, Object.assign({ p_pin: pin }, args));
+    if (error || ok !== true) { if (btn) btn.textContent = 'Failed – retry'; else alert0('Could not save. Check network or PIN.'); return false; }
+    return true;
+  }
+  function alert0(m) { $('placing').style.display = 'block'; $('placing').textContent = m; }
+  const base = location.origin + location.pathname.replace(/[^/]*$/, '');
+
+  async function open() {
+    const { data: d } = await sb.rpc('admin_data', { p_pin: pin });
+    if (!d) { $('pinErr').textContent = pin ? 'Wrong PIN (too many tries locks admin for 15 min)' : ''; $('gate').style.display = ''; $('app').style.display = 'none'; return; }
+    try { sessionStorage.setItem('pin', pin); } catch (e) {}
+    data = d; $('gate').style.display = 'none'; $('app').style.display = '';
+    $('phone').value = d.phone || '';
+    renderBuses();
+    const cur = $('stopBus').value;
+    $('stopBus').innerHTML = d.buses.map(b => `<option value="${esc(b.id)}">${esc(b.id)} · ${esc(b.name)}</option>`).join('');
+    if (cur) $('stopBus').value = cur;
+    if (!map) {
+      map = L.map('map').setView(CAMPUS, 13);
+      baseMap(map);
+      layer = L.layerGroup().addTo(map);
+      map.on('click', async e => {
+        if (placing) { const id = placing; setPlacing(null); if (await call('admin_place_stop', { p_stop: id, p_lat: e.latlng.lat, p_lng: e.latlng.lng })) loadStops(); return; }
+        pending = e.latlng; if (pendMk) pendMk.remove(); pendMk = L.marker(e.latlng).addTo(map); $('addBox').style.display = 'flex'; $('stopName').focus();
+      });
+    }
+    loadStops();
+  }
+
+  function renderBuses() {
+    $('buses').innerHTML = data.buses.map(b => {
+      const link = base + 'driver.html?bus=' + encodeURIComponent(b.id) + '&k=' + encodeURIComponent(b.key);
+      return `<div class="card" data-id="${esc(b.id)}"><div class="row"><b style="flex:1">${esc(b.id)}</b><span class="mut">${esc(b.reg_no || '')}</span></div>
+        <label>Bus name</label><input class="nm" value="${esc(b.name)}">
+        <label>Route</label><input class="rt" value="${esc(b.route_name)}">
+        <div class="row" style="margin-top:8px"><button class="btn sv">Save</button><button class="btn cp">Copy driver link</button></div>
+        <div class="qr" data-link="${esc(link)}"></div><code>${esc(link)}</code></div>`;
+    }).join('');
+    document.querySelectorAll('.qr').forEach(el => { try { new QRCode(el, { text: el.dataset.link, width: 150, height: 150 }); } catch (e) {} });
+  }
+  $('buses').addEventListener('click', async e => {
+    const c = e.target.closest('.card'); if (!c) return;
+    if (e.target.classList.contains('sv')) { e.target.textContent = 'Saving…'; if (await call('admin_save_bus', { p_bus: c.dataset.id, p_name: c.querySelector('.nm').value || c.dataset.id, p_route: c.querySelector('.rt').value }, e.target)) open(); }
+    if (e.target.classList.contains('cp')) { try { await navigator.clipboard.writeText(c.querySelector('.qr').dataset.link); e.target.textContent = 'Copied ✓'; } catch (err) { e.target.textContent = 'Copy failed'; } }
+  });
+  $('addBus').addEventListener('click', async () => { if (await call('admin_save_bus', { p_bus: '', p_name: 'Bus ' + (data.buses.length + 1), p_route: '' })) open(); });
+
+  async function loadStops() {
+    const { data: s } = await sb.from('stops').select('*').eq('bus_id', $('stopBus').value).order('seq');
+    stops = s || []; layer.clearLayers();
+    stops.forEach((s, i) => s.lat != null && L.marker([s.lat, s.lng]).bindTooltip((i + 1) + '. ' + esc(s.name), { permanent: true, direction: 'right', className: 'lbl', offset: [8, 0] }).addTo(layer));
+    const placed = stops.filter(s => s.lat != null);
+    if (placed.length) map.fitBounds(placed.map(s => [s.lat, s.lng]), { padding: [30, 30], maxZoom: 15 });
+    $('stops').innerHTML = stops.length ? stops.map((s, i) => `<li><span>${i + 1}. ${esc(s.name)}${s.lat == null ? ' <span class="mut">· not on map</span>' : ''}</span><button class="btn${s.lat == null ? ' pri' : ''}" data-place="${s.id}">${s.lat == null ? 'Set on map' : 'Move'}</button><button class="btn dan" data-id="${s.id}">Delete</button></li>`).join('') : '<li class="mut">No stops yet for this bus.</li>';
+  }
+  $('stopBus').addEventListener('change', () => { setPlacing(null); loadStops(); });
+  function setPlacing(id) {
+    placing = id; const s = stops.find(x => x.id === id);
+    $('placing').style.display = id ? 'block' : 'none';
+    $('placing').textContent = id ? 'Now tap the map where "' + s.name + '" is.' : '';
+    if (id) { clearPending(); $('map').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  }
+  $('stops').addEventListener('click', async e => {
+    const pl = e.target.closest('button[data-place]'); if (pl) { setPlacing(+pl.dataset.place); return; }
+    const t = e.target.closest('button[data-id]'); if (!t) return;
+    if (t.dataset.sure !== '1') { t.dataset.sure = '1'; t.textContent = 'Tap again to delete'; setTimeout(() => { t.dataset.sure = ''; t.textContent = 'Delete'; }, 3000); return; }
+    t.textContent = '…'; if (await call('admin_delete_stop', { p_stop: +t.dataset.id }, t)) loadStops(); });
+  function clearPending() { pending = null; if (pendMk) pendMk.remove(); pendMk = null; $('addBox').style.display = 'none'; $('stopName').value = ''; }
+  $('cancelStop').addEventListener('click', clearPending);
+  $('saveStop').addEventListener('click', async () => {
+    const n = $('stopName').value.trim(); if (!n || !pending) { $('stopName').focus(); return; }
+    if (await call('admin_add_stop', { p_bus: $('stopBus').value, p_name: n, p_lat: pending.lat, p_lng: pending.lng }, $('saveStop'))) { $('saveStop').textContent = 'Add stop'; clearPending(); loadStops(); }
+  });
+  $('savePhone').addEventListener('click', async () => { if (await call('admin_set_phone', { p_phone: $('phone').value.trim() }, $('savePhone'))) $('savePhone').textContent = 'Saved ✓'; });
+  $('gate').addEventListener('submit', e => { e.preventDefault(); pin = $('pin').value.trim(); open(); });
+  if (pin) open();
+}
+</script>
+</body>
+</html>

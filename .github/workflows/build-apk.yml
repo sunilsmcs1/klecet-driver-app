@@ -1,6 +1,9 @@
 # Builds the driver APK in the cloud on every push. Download it from the run's "Artifacts".
 name: Build driver APK
-on: [push, workflow_dispatch]
+on:
+  push:
+    paths-ignore: ['website/**']
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:

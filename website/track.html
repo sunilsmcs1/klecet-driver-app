@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Where's my bus</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+<style>
+/* VOICE: calm, glanceable; IDEA: a bus-stop display board; PICTURE: live map; COLOUR: school-bus yellow + ink; LAYOUT: board, map, stop list */
+.board{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.board .card{padding:12px}
+.big{font-size:clamp(22px,6vw,32px);font-weight:700;line-height:1.1;white-space:nowrap}
+.lab{font-size:13px;color:var(--mut)}
+.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:600}
+.p-run{background:#d9f5e4;color:#0b5a2c}.p-off{background:#e8ebe6;color:#444}.p-help{background:#fde0e0;color:#8a1212}.p-lost{background:#fff0c7;color:#6b4b00}
+#alert{display:none;margin:10px 0;padding:14px 16px;border-radius:14px;background:var(--stop);color:#fff;font-weight:700;font-size:18px}
+.stops{list-style:none;padding:0;margin:12px 0 0}
+.stops li{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.stops li span:first-child{flex:1}
+.stops .btn{min-height:36px;padding:4px 12px;font-size:14px}
+.stops li.mine span:first-child{font-weight:700;color:var(--stop)}
+@media(max-width:520px){.board{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.board .card:first-child{grid-column:1/-1}}
+</style>
+</head>
+<body>
+<div class="top"><b>Where's my bus</b><span class="mut" style="color:var(--busink)">KLE CET Chikodi</span><a href="index.html">Home</a></div>
+<div class="wrap">
+  <div class="chips" id="buses" role="group" aria-label="Choose bus"></div>
+  <p id="info" class="note" style="margin:10px 0 0"></p>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">
+    <div class="seg" role="group" aria-label="Trip"><button id="dTo" aria-pressed="true">Morning · to college</button><button id="dFrom" aria-pressed="false">Evening · back home</button></div>
+    <button class="btn" id="share">Share with parent</button><span id="shareMsg" class="mut"></span>
+  </div>
+  <div id="alert" role="alert"></div>
+  <div class="board">
+    <div class="card"><div class="lab">Status</div><div id="st" class="big">—</div><div class="lab" id="upd"></div></div>
+    <div class="card"><div class="lab"><span id="toLab">To</span> <span id="myName">your stop</span></div><div id="eta" class="big">—</div><div class="lab" id="dist"></div></div>
+    <div class="card"><div class="lab">Speed</div><div id="spd" class="big">—</div><div class="lab">km/h</div></div>
+  </div>
+  <div id="map" class="map"></div>
+  <p class="note">Tap a stop on the map or in the list to make it your stop. ETA is an estimate from distance and current speed.</p>
+  <div class="card">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h3 style="margin:0;flex:1">Stops on this route</h3><button class="btn" id="notif">Alert me when it's near</button></div>
+    <ul class="stops" id="stops"></ul>
+  </div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="common.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const BUS_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="#3d2c00" stroke-width="2.2"><rect x="4" y="4" width="16" height="13" rx="3"/><path d="M4 11h16M8 20v-3M16 20v-3"/></svg>';
+  const q = new URLSearchParams(location.search);
+  let buses = [], stops = [], live = {}, sel = store('myBus'), myStop = store('myStop'), alerted = false;
+  if (q.get('bus')) { sel = q.get('bus'); store('myBus', sel); }
+  if (q.get('stop')) { myStop = +q.get('stop'); store('myStop', myStop); }
+  let dir = new Date().getHours() < 12 ? 'to' : 'from'; // morning: to college, afternoon/evening: back home
+  const map = L.map('map', { zoomControl: true }).setView(CAMPUS, 13);
+  baseMap(map);
+  const busMk = L.marker(CAMPUS, { icon: L.divIcon({ className: '', html: '<div class="busmk">' + BUS_SVG + '</div>', iconSize: [38, 38], iconAnchor: [19, 19] }) });
+  const stopLayer = L.layerGroup().addTo(map);
+  let fitted = false;
+
+  async function load() {
+    const [b, s, l] = await Promise.all([sb.from('buses').select('*').order('id'), sb.from('stops').select('*').order('seq'), sb.from('live_location').select('*')]);
+    buses = (b.data || []).sort((x, y) => (x.kind > y.kind) - (x.kind < y.kind) || (+x.id.slice(1)) - (+y.id.slice(1))); stops = s.data || []; (l.data || []).forEach(r => live[r.bus_id] = r);
+    if (!buses.find(x => x.id === sel)) sel = buses[0] && buses[0].id;
+    renderBuses(); renderStops(); renderLive();
+  }
+  function renderBuses() {
+    $('buses').innerHTML = buses.map(b => `<button class="chip" aria-pressed="${b.id === sel}" data-id="${esc(b.id)}"><b>${esc(b.id)}</b> ${esc(b.name)}</button>`).join('');
+    const cur = buses.find(b => b.id === sel);
+    $('info').innerHTML = cur ? `<b>${esc(cur.route_name)}</b>${cur.reg_no ? ' · ' + esc(cur.reg_no) : ''}<br>${esc(cur.timing)}${cur.shuttle ? '<br>' + esc(cur.shuttle) : ''}` : '';
+  }
+  $('buses').addEventListener('click', e => { const t = e.target.closest('.chip'); if (!t) return; sel = t.dataset.id; store('myBus', sel); fitted = false; alerted = false; renderBuses(); renderStops(); renderLive(); });
+
+  function myStops() { const ss = stops.filter(s => s.bus_id === sel); return dir === 'to' ? ss : ss.slice().reverse(); }
+  function setDir(d) { dir = d; $('dTo').setAttribute('aria-pressed', d === 'to'); $('dFrom').setAttribute('aria-pressed', d === 'from'); $('toLab').textContent = d === 'to' ? 'To' : 'Reaches'; alerted = false; renderStops(); renderLive(); }
+  $('dTo').addEventListener('click', () => setDir('to'));
+  $('dFrom').addEventListener('click', () => setDir('from'));
+  $('share').addEventListener('click', async () => {
+    const u = location.origin + location.pathname + '?bus=' + encodeURIComponent(sel) + (myStop ? '&stop=' + myStop : '');
+    const st = stops.find(s => s.id === myStop);
+    const text = 'Track ' + sel + (st ? ' at ' + st.name : '') + ' live:';
+    try { if (navigator.share) { await navigator.share({ title: 'KLECET bus', text, url: u }); return; } } catch (e) { return; }
+    try { await navigator.clipboard.writeText(text + ' ' + u); $('shareMsg').textContent = 'Link copied – send it on WhatsApp'; } catch (e) { $('shareMsg').textContent = u; }
+  });
+  function renderStops() {
+    stopLayer.clearLayers();
+    const ss = myStops();
+    ss.filter(s => s.lat != null).forEach(s => {
+      const mine = myStop === s.id;
+      L.marker([s.lat, s.lng], { icon: L.divIcon({ className: '', html: `<div class="stopmk${mine ? ' mine' : ''}"></div>`, iconSize: mine ? [22, 22] : [16, 16] }) })
+        .bindTooltip(esc(s.name), { permanent: true, direction: 'right', offset: [8, 0], className: 'lbl' + (mine ? ' mine' : '') }).on('click', () => pick(s.id)).addTo(stopLayer);
+    });
+    $('stops').innerHTML = ss.length ? ss.map(s => `<li class="${myStop === s.id ? 'mine' : ''}"><span>${esc(s.name)}</span>${myStop === s.id ? '<span class="mut">your stop</span>' : `<button class="btn" data-id="${s.id}">My stop</button>`}${s.lat == null ? '<span class="mut">not on map yet</span>' : ''}</li>`).join('') : '<li class="mut">No stops added yet. The transport in-charge adds them from the admin page.</li>';
+    const st = ss.find(s => s.id === myStop); $('myName').textContent = st ? st.name : 'your stop';
+    const placed = ss.filter(s => s.lat != null);
+    if (placed.length && !fitted && !(live[sel] && live[sel].lat)) { map.fitBounds(placed.map(s => [s.lat, s.lng]), { padding: [30, 30], maxZoom: 15 }); }
+  }
+  $('stops').addEventListener('click', e => { const t = e.target.closest('button[data-id]'); if (t) pick(+t.dataset.id); });
+  function pick(id) { myStop = id; store('myStop', id); alerted = false; renderStops(); renderLive(); }
+
+  function renderLive() {
+    const r = live[sel];
+    if (!r || r.lat == null) { $('st').innerHTML = '<span class="pill p-off">Not started</span>'; $('upd').textContent = 'No location yet'; $('eta').textContent = '—'; $('dist').textContent = ''; $('spd').textContent = '—'; map.removeLayer(busMk); return; }
+    const stale = Date.now() - new Date(r.updated_at).getTime() > 120000;
+    const pill = r.status === 'help' ? '<span class="pill p-help">Driver needs help</span>' : r.status === 'off' ? '<span class="pill p-off">Trip ended</span>' : stale ? '<span class="pill p-lost">Signal lost</span>' : '<span class="pill p-run">On the way</span>';
+    $('st').innerHTML = pill; $('upd').textContent = 'Updated ' + ago(r.updated_at);
+    busMk.setLatLng([r.lat, r.lng]).addTo(map);
+    if (!fitted) { map.setView([r.lat, r.lng], 15); fitted = true; }
+    else if (!map.getBounds().pad(-0.1).contains([r.lat, r.lng])) map.panTo([r.lat, r.lng]);
+    const sp = r.status === 'running' && !stale ? Math.round((r.speed || 0) * 3.6) : 0;
+    $('spd').textContent = r.status === 'running' && !stale ? sp : '—';
+    const st = stops.find(s => s.id === myStop && s.bus_id === sel);
+    if (!st || st.lat == null) { $('eta').textContent = '—'; $('dist').textContent = st ? 'Stop not on map yet' : 'Pick your stop'; $('alert').style.display = 'none'; return; }
+    const d = distM([r.lat, r.lng], [st.lat, st.lng]) * 1.3; // road distance ≈ 1.3 × straight line
+    // has the bus already gone past this stop on this trip? (nearest placed stop is later in trip order)
+    const order = myStops().filter(s => s.lat != null);
+    let nearI = 0, best = Infinity;
+    order.forEach((s, i) => { const m = distM([r.lat, r.lng], [s.lat, s.lng]); if (m < best) { best = m; nearI = i; } });
+    const passed = r.status === 'running' && order.length > 1 && nearI > order.findIndex(s => s.id === st.id) && d > 400;
+    if (passed) { $('dist').textContent = (d / 1000).toFixed(1) + ' km away'; $('eta').textContent = 'Passed'; $('alert').style.display = 'none'; return; }
+    const v = Math.max(sp, 22) / 3.6; // assume at least 22 km/h average in town
+    $('dist').textContent = (d / 1000).toFixed(1) + ' km away';
+    $('eta').textContent = r.status !== 'running' ? '—' : d < 250 ? 'Arriving' : Math.max(1, Math.round(d / v / 60)) + ' min';
+    const near = r.status === 'running' && !stale && d < 650;
+    if (d > 1500) alerted = false;
+    $('alert').style.display = near ? 'block' : 'none';
+    $('alert').textContent = near ? `Bus is near ${st.name} – get ready!` : '';
+    if (near && !alerted) {
+      alerted = true; beep([660, 880, 660, 880]);
+      try { if (Notification.permission === 'granted') new Notification('Bus is near ' + st.name, { body: 'Get ready at your stop.' }); } catch (e) {}
+    }
+  }
+
+  $('notif').addEventListener('click', async () => {
+    beep([660]);
+    try { const p = await Notification.requestPermission(); $('notif').textContent = p === 'granted' ? 'Alerts on ✓' : 'Sound alert only'; } catch (e) { $('notif').textContent = 'Sound alert only'; }
+  });
+
+  sb.channel('live').on('postgres_changes', { event: '*', schema: 'public', table: 'live_location' }, p => { if (p.new && p.new.bus_id) { live[p.new.bus_id] = p.new; if (p.new.bus_id === sel) renderLive(); } }).subscribe();
+  setInterval(async () => { const { data } = await sb.from('live_location').select('*'); (data || []).forEach(r => live[r.bus_id] = r); renderLive(); }, 30000);
+  setInterval(() => { if (live[sel]) $('upd').textContent = 'Updated ' + ago(live[sel].updated_at); }, 5000);
+  setDir(dir);
+  load();
+}
+</script>
+</body>
+</html>
